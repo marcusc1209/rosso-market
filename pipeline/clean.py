@@ -234,7 +234,7 @@ def _reclassify(con) -> int:
                 if year and year != r["year"]:
                     con.execute(f"UPDATE {table} SET year=? WHERE uid=?", (year, r["uid"]))
                 continue
-            if old is None or (old.line or m.model.line):
+            if old is None or (old.line or m.model.line) or m.model.id in taxonomy.SPLIT_FROM.get(old.id, ()):
                 pass
             elif r["model_id"] == "classic-other" and m.model.id != "classic-other" and m.confidence >= 0.5:
                 pass

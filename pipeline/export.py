@@ -49,15 +49,22 @@ def build(con, day: date, cfg: dict, health: list[dict]) -> dict:
     covers = A.cover_photos(con)
     mm = A.market_movers(con, day, stats, covers)
     ovn = A.overnight(con, day)
-    auc = A.auctions(con, day, stats)
-    ins = A.insights(stats, auc, day, A.certified_split(con, day))
+    gb = gearboxes(con)
+    # the median ask of each gearbox of a model sold with both, so a result is set against cars like it
+    gear_asks: dict = {}
+    for vk, mid, p in con.execute("SELECT vehicle_key, model_id, price_usd FROM daily_asks WHERE day=? AND price_usd > 0", (day.isoformat(),)):
+        if mid in taxonomy.DUAL_GEARBOX:
+            gear_asks.setdefault((mid, listing_gearbox(gb, vk) or "f1"), []).append(p)
+    gear_asks = {k: (round(st.median(v)), len(v)) for k, v in gear_asks.items()}
+    auc = A.auctions(con, day, stats, lambda r: (lot_gearbox(gb, r) or "f1") if r["model_id"] in taxonomy.DUAL_GEARBOX else None, gear_asks)
+    au = auction_stats(con, day, gb)
+    ins = A.insights(stats, auc, day, A.certified_split(con, day), {k: v["median_sold_12m"] for k, v in au.items()})
     history_days = con.execute("SELECT COUNT(DISTINCT day) FROM daily_asks WHERE day <= ?", (day.isoformat(),)).fetchone()[0]
     br = A.brief(stats, mv, ovn, auc, history_days)
     index = A.market_index(con, day, 90)
     sample = bool(con.execute("SELECT 1 FROM sightings WHERE sample=1 AND removed_on IS NULL LIMIT 1").fetchone()
                   or con.execute("SELECT 1 FROM lots WHERE sample=1 LIMIT 1").fetchone())
 
-    au = auction_stats(con, day)
     models = []
     for m in taxonomy.MODELS:
         s, a = stats.get(m.id), au.get(m.id)
@@ -152,14 +159,14 @@ def build(con, day: date, cfg: dict, health: list[dict]) -> dict:
     }
 
 
-def auction_stats(con, day: date) -> dict:
+def auction_stats(con, day: date, gb: dict | None = None) -> dict:
     """Per model auction record: what sold and for how much over the last 12 months."""
     since, since_prev = (day - timedelta(days=365)).isoformat(), (day - timedelta(days=730)).isoformat()
     out = {}
     rows = con.execute("""SELECT uid, model_id, status, price_usd, substr(ends_at,1,10) AS d FROM lots
                           WHERE status IN ('sold','unsold') AND ends_at IS NOT NULL AND substr(ends_at,1,10) <= ?""",
                        (day.isoformat(),)).fetchall()
-    skip = clean.left_out(con)
+    skip = clean.left_out(con, gb)          # the same sales the model charts and the movers use
     by = {}
     for r in rows:
         if r["uid"] in skip:
@@ -194,7 +201,7 @@ VARIANT_GROUPS = [
     ["488-gtb", "488-spider", "488-pista", "488-pista-spider"], ["458-italia", "458-spider", "458-speciale", "458-speciale-a"],
     ["f430", "f430-spider", "430-scuderia", "16m"], ["360-modena", "360-spider", "360-challenge-stradale"],
     ["12cilindri", "12cilindri-spider"], ["812-superfast", "812-gts", "812-competizione", "812-competizione-a"],
-    ["f12berlinetta", "f12tdf"], ["599-gtb", "599-gto", "sa-aperta"], ["550-maranello", "550-barchetta", "575m"],
+    ["f12berlinetta", "f12tdf"], ["599-gtb", "599-gto", "sa-aperta"], ["550-maranello", "550-barchetta", "575m", "575-superamerica"],
     ["roma", "roma-spider"], ["portofino", "portofino-m"], ["california", "california-t"], ["ff", "gtc4lusso", "gtc4lusso-t"],
     ["testarossa", "512-tr", "f512m"], ["laferrari", "laferrari-aperta"], ["monza-sp1", "monza-sp2"],
 ]
@@ -356,7 +363,8 @@ def model_detail(con, model_id: str, day: date, idx=None, paint=None, extra=None
       WHERE a.day=? AND a.model_id=? GROUP BY a.vehicle_key ORDER BY a.price_usd""", (day.isoformat(), model_id)).fetchall()
     cities = extra.get("cities") or {}
     fair = extra.get("fair") or {}
-    listings = [dict(r, car=idx.listing(r["vehicle_key"]) if idx else None,
+    listed = extra.get("listed") or {}       # the day each car went on sale, as the model's "Median days listed" counts it
+    listings = [dict(r, first_seen=listed.get(r["vehicle_key"]) or r["first_seen"], car=idx.listing(r["vehicle_key"]) if idx else None,
                      country=sales.listing_country(r["country"], r["location"]),
                      state=us_state(r["location"], cities), gearbox=listing_gearbox(gb, r["vehicle_key"]),
                      colour=colors.family(r["exterior_color"]) if r["exterior_color"] else None,
@@ -401,7 +409,12 @@ def model_detail(con, model_id: str, day: date, idx=None, paint=None, extra=None
             pts.append([r["d"], round(r["price"]), "a", idx.listing(r["vehicle_key"]) if idx else None, r["title"], r["img"],
                         r["dealer_name"] or r["marketplace"]])
     pts.sort(key=lambda p: p[0])
-    return {"id": model_id, "history": [[p["day"], p["median"], p["n"]] for p in hist],
+    # every closed lot, with or without a published price, for sell through: [day, 1 sold / 0 not sold, gearbox letter]
+    closed = [[r["d"], 1 if r["status"] == "sold" else 0, (lot_gearbox(gb, r) or "")[:1] or None]
+              for r in con.execute("""SELECT uid, vehicle_key, substr(ends_at,1,10) d, status FROM lots WHERE model_id=? AND status IN ('sold','unsold')
+                                      AND ends_at IS NOT NULL AND substr(ends_at,1,10) <= ? ORDER BY ends_at""", (model_id, day.isoformat()))
+              if r["uid"] not in skip and r["uid"] not in special]
+    return {"id": model_id, "closed": closed, "history": [[p["day"], p["median"], p["n"]] for p in hist],
             "gearbox_split": model_id in taxonomy.DUAL_GEARBOX,
             "listings": listings,
             "results": [lot_out(r) for r in lots],
@@ -470,17 +483,21 @@ def write(con, day: date, cfg: dict, health: list[dict]) -> Path:
     for mid, block in paint["models"].items():
         colors.add_selling_times(block, times["models"].get(mid, {}))
     payload["colors"] = paint["market"]
-    # movers over 30 days (asks), 90 days and 12 months (sale prices, adjusted by the fair value fit)
-    payload["pulse"] = pulse.build(con, day, fv.get("fit"), stats, payload.get("covers") or {})
+    # every sale the model charts show, by model and by gearbox: the movers and the market panel read these
+    sold_all = pulse.sales(con, day, clean.left_out(con, gb),
+                           lambda r: (lot_gearbox(gb, r) or "f1") if r["model_id"] in taxonomy.DUAL_GEARBOX else None)
+    # movers over 30 days (asks), 90 days and 12 months (sale prices). A model sold with both gearboxes moves as
+    # its two gearbox markets.
+    gear_of = lambda vk, mid: f"{mid}|{listing_gearbox(gb, vk) or 'f1'}" if mid in taxonomy.DUAL_GEARBOX else None
+    payload["pulse"] = pulse.build(con, day, sold_all, stats, payload.get("covers") or {}, gear_of)
     if fv.get("fit") is not None:
         payload["index"] = pulse.index(fv["fit"], day)
-        payload["market_change"] = {k: payload["pulse"][k].get("market") for k in pulse.PERIODS}
+    payload["market_change"] = {k: payload["pulse"][k].get("market") for k in pulse.PERIODS}
     # the models a car can be valued for, for Value my car (pipeline/fairvalue.py)
     if fv.get("fit") is not None:
         (data_dir / "valuer.json").write_text(json.dumps(fairvalue.valuer(fv["fit"], fv["models"], day, fv.get("anchors")),
                                                          separators=(",", ":"), default=str), encoding="utf-8")
     # cars for sale by gearbox, for the Models menu's 6-Speed and F1 entries, and each gearbox's 7 day change
-    gear_of = lambda vk, mid: f"{mid}|{listing_gearbox(gb, vk) or 'f1'}" if mid in taxonomy.DUAL_GEARBOX else None
     _, gear_7d = A.weekly_change(con, day, key_of=gear_of)
     # lots live or coming up at auction, the same ones the Auctions page lists, by model and by gearbox
     open_lots, open_gear = Counter(), Counter()
@@ -499,7 +516,7 @@ def write(con, day: date, cfg: dict, health: list[dict]) -> Path:
             m["gearbox_auction"] = {g: open_gear.get((m["id"], g), 0) for g in ("manual", "f1")}
             m["gearbox_change_7d"] = {g: gear_7d.get(f"{m['id']}|{g}") for g in ("manual", "f1")}
     # how far each model (and each gearbox) moved over the market panel's periods (pipeline/pulse.py)
-    moves = pulse.model_moves(con, day, fv.get("fit"), gb, clean.left_out(con, gb), gear_of)
+    moves = pulse.model_moves(con, day, sold_all, gear_of)
     # how sure each model's fair values are, and how far its dealers ask above them
     for m in payload["models"]:
         info = fv["models"].get(m["id"])
@@ -519,7 +536,8 @@ def write(con, day: date, cfg: dict, health: list[dict]) -> Path:
     out.write_text(json.dumps(payload, separators=(",", ":"), default=str), encoding="utf-8")
     since = (con.execute("SELECT MIN(day) FROM daily_asks").fetchone() or [None])[0]
     shared = {"cities": city_states(con), "sold": sold_points(con, clean.left_out(con, gb), gb), "gearbox": gb,
-              "tracker": cfg.get("_tracker") or {}, "since": since, "fair": fv["cars"], "fair_lots": fv["lots"]}
+              "tracker": cfg.get("_tracker") or {}, "since": since, "fair": fv["cars"], "fair_lots": fv["lots"],
+              "listed": A.listed_since(con)}
     brief = {m["id"]: {"id": m["id"], "name": m["name"], "listings": m.get("listings") or 0, "median": m.get("median"),
                        "sold_12m": (m.get("auction") or {}).get("sold_12m") or 0,
                        "median_sold_12m": (m.get("auction") or {}).get("median_sold_12m")} for m in payload["models"]}

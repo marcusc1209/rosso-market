@@ -97,7 +97,8 @@ MODELS: list[Model] = [
     M("812-superfast", "812 Superfast", "Front engine V12", "coupe", (2018, 2023), (r"812 superfast", r"\b812\b"), "812-gts"),
     M("f12berlinetta", "F12berlinetta", "Front engine V12", "coupe", (2013, 2017), (r"f12 ?berlinetta", r"\bf12\b")),
     M("599-gtb", "599 GTB Fiorano", "Front engine V12", "coupe", (2007, 2012), (r"599 gtb", r"\b599\b")),
-    M("575m", "575M Maranello", "Front engine V12", "coupe", (2002, 2006), (r"\b575m?\b", r"(?<!400 )(?<!410 )super ?america")),
+    M("575-superamerica", "575 Superamerica", "Front engine V12", "spider", (2005, 2006), (r"(?<!400 )(?<!410 )super ?america",)),
+    M("575m", "575M Maranello", "Front engine V12", "coupe", (2002, 2006), (r"\b575m?\b",)),
     M("550-barchetta", "550 Barchetta", "Front engine V12", "spider", (2001, 2001), (r"550 barchetta",)),
     M("550-maranello", "550 Maranello", "Front engine V12", "coupe", (1997, 2001), (r"\b550\b",)),
 
@@ -287,6 +288,10 @@ LINE_ID = {n: (_slug(n) if _slug(n) not in BY_ID else _slug(n) + "-models") for 
 
 # model pages that became a line page or another model when the classics were regrouped
 ALIASES = {"dino-246": LINE_ID["Dino"], "330-gt-2-2": LINE_ID["330"], "400-412": LINE_ID["365 GT4 2+2, 400 and 412"]}
+
+
+# models split out of another: stored cars move from the old model to the new one even within one family
+SPLIT_FROM = {"575m": {"575-superamerica"}}
 
 
 def is_catch_all(model_id: str) -> bool:

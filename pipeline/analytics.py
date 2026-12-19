@@ -71,9 +71,12 @@ def listed_since(con) -> dict[str, str]:
 
 
 def model_stats(con, day: date) -> dict[str, dict]:
-    now, wk, mo = snapshot(con, day), snapshot(con, day - timedelta(days=7)), snapshot(con, day - timedelta(days=30))
+    week_base = weekly_base(con, day)
+    month_base = period_base(con, day, 30)
+    now = snapshot(con, day)
+    wk = snapshot(con, date.fromisoformat(week_base)) if week_base else {}
+    mo = snapshot(con, date.fromisoformat(month_base)) if month_base else {}
     first_seen = listed_since(con)
-    week_base, week_change = weekly_change(con, day)
     stats = {}
     for mid, cars in now.items():
         m = taxonomy.BY_ID.get(mid)
@@ -92,8 +95,10 @@ def model_stats(con, day: date) -> dict[str, dict]:
             change_7d_since=week_base,
             listings=len(prices), median=round(med), p25=round(_q(prices, 0.25)), p75=round(_q(prices, 0.75)),
             low=round(min(prices)), high=round(max(prices)),
-            median_7d_ago=None if med_wk is None else round(med_wk), change_7d=week_change.get(mid),
+            median_7d_ago=None if med_wk is None else round(med_wk),
+            change_7d=_pct(med, st.median(wk[mid].values())) if wk.get(mid) else None,
             median_30d_ago=None if med_mo is None else round(med_mo), change_30d=_pct(med, med_mo) if len(prices) >= MOVER_MIN_CARS else None,
+            change_30d_since=month_base,
             same_cars=len(same), cut_7d=down, raised_7d=up, new_7d=len(cars.keys() - wk.get(mid, {}).keys()),
             days_on_market=None if not dom else round(st.median(dom)),
         )
@@ -123,46 +128,42 @@ def weekly_base(con, day: date) -> str | None:
 
 
 def weekly_change(con, day: date, base: str | None = None, key_of=None) -> tuple[str | None, dict]:
-    """Each model's change in median asking price since weekly_base, compared model year by
-    model year (2023 cars against 2023 cars) like Market Movers, weighted by today's cars.
-    Every model with cars on both days gets a figure, however small; a model whose years do
-    not overlap falls back to its plain median."""
+    """Each model's change in median asking price since weekly_base: the median ask of every car listed today
+    against the median ask of every car listed on the base day, the two figures shown beside it.
+    key_of(vehicle key, model id) can split a model into groups (its gearboxes): None leaves the car out."""
     base = base or weekly_base(con, day)
     if not base:
         return None, {}
-    # cars without a known model year still count, as one group of their own. key_of(vehicle key, model id)
-    # can split a model into groups (its gearboxes): None leaves the car out.
-    def year_or_0(rows):
-        out = []
-        for k, mid, y, p in rows:
-            g = key_of(k, mid) if key_of else mid
-            if g:
-                out.append((k, g, y or 0, p))
-        return out
-    now = _group(year_or_0(_asks_with_year(con, day.isoformat())))
-    then = _group(year_or_0(_asks_with_year(con, base)))
+    return base, {k: v["change"] for k, v in ask_changes(con, day, base, key_of).items()}
+
+
+def ask_changes(con, day: date, base: str, key_of=None, min_cars: int = 1) -> dict:
+    """{model (or group) id: {change, median, median_last, cars_now, cars_last}}: median ask today against the
+    median ask on `base`, every car counted. The change is exactly the change between the two medians."""
+    def groups(d):
+        g = defaultdict(list)
+        for k, mid, _, p in _asks_with_year(con, d):
+            key = key_of(k, mid) if key_of else mid
+            if key:
+                g[key].append(p)
+        return g
+    now, then = groups(day.isoformat()), groups(base)
     out = {}
-    for mid, years in now.items():
-        prev = then.get(mid) or {}
-        num = den = 0.0
-        for y, prices in years.items():
-            if prev.get(y):
-                num += len(prices) * (st.median(prices) / st.median(prev[y]) - 1) * 100
-                den += len(prices)
-        if den:
-            out[mid] = round(num / den, 2)
-        elif prev:
-            a = st.median([p for ps in years.values() for p in ps])
-            b = st.median([p for ps in prev.values() for p in ps])
-            out[mid] = round((a / b - 1) * 100, 2)
-    return base, out
+    for key, prices in now.items():
+        old = then.get(key) or []
+        if len(prices) < min_cars or len(old) < min_cars:
+            continue
+        a, b = st.median(prices), st.median(old)
+        out[key] = {"change": round((a / b - 1) * 100, 2), "median": round(a), "median_last": round(b),
+                    "cars_now": len(prices), "cars_last": len(old)}
+    return out
 
 
 def movers(stats: dict) -> list[dict]:
     out = []
     for s in stats.values():
         c = s["change_7d"]
-        if c is None or not s["tracked"] or abs(c) < MOVER_MIN_PCT:
+        if c is None or not s["tracked"] or taxonomy.is_catch_all(s["id"]) or abs(c) < MOVER_MIN_PCT:
             continue
         if s["listings"] < MOVER_MIN_CARS or s["median_7d_ago"] is None:
             continue
@@ -251,11 +252,10 @@ def _rebuilt_week_ago(con, day: date, target: str) -> tuple[list, list]:
     return list(last.values()), now
 
 
-def week_over_week(con, day: date, back: int = 7) -> dict:
-    """Median asking price by model, this week against last week, compared model year by
-    model year (a 2023 car against 2023 cars) so a different mix of years does not
-    pass for a price move. Every car counts: a batch of cheaper cars arriving, or cuts on
-    cars already listed, moves the median, which is the point."""
+def week_over_week(con, day: date, back: int = 7, key_of=None) -> dict:
+    """Median asking price by model, today against `back` days ago: every car listed on each day counts,
+    and the change is the change between the two medians shown with it. key_of(vehicle key, model id) can split a
+    model into groups ("360-modena|manual"): a model sold with both gearboxes is two markets."""
     target = _d(day, back)
     days = available_days(con)
     snaps = [d for d in days if _d(day, back + 3) <= d <= target]
@@ -267,48 +267,45 @@ def week_over_week(con, day: date, back: int = 7) -> dict:
     else:
         since, how = target, "rebuilt"
         last, now = _rebuilt_week_ago(con, day, target)
-    by = lambda rows: _group(rows)
-    a, b = by(now), by(last)
+    a, b = _by_model(now, key_of), _by_model(last, key_of)
     out = []
-    for mid, years in a.items():
+    for key, prices in a.items():
+        mid, _, gear = key.partition("|")
         m = taxonomy.BY_ID.get(mid)
-        prev = b.get(mid, {})
-        num = den = 0.0
-        n_now = n_last = 0
-        for y, prices in years.items():
-            old = prev.get(y, [])
-            if len(prices) >= 2 and len(old) >= 2:
-                w = len(prices)
-                num += w * (st.median(prices) / st.median(old) - 1) * 100
-                den += w
-                n_now += len(prices); n_last += len(old)
-        if not m or not den or n_now < 5 or n_last < 5:
+        old = b.get(key, [])
+        # a line's "version not stated" bucket mixes versions, so it is no market of its own
+        if not m or taxonomy.is_catch_all(mid) or len(prices) < MOVER_MIN_CARS or len(old) < MOVER_MIN_CARS:
             continue
-        all_now = [p for ps in years.values() for p in ps]
-        all_last = [p for ps in prev.values() for p in ps]
-        out.append({"id": mid, "name": m.name, "family": m.family, "change": round(num / den, 2),
-                    "cars_now": len(all_now), "cars_last": len(all_last), "years": sum(1 for y in years if len(years[y]) >= 2 and len(prev.get(y, [])) >= 2),
-                    "median": round(st.median(all_now)), "median_last": round(st.median(all_last)) if all_last else None})
+        med, med_last = st.median(prices), st.median(old)
+        out.append({"id": key, "name": gear_name(m.name, gear), "family": m.family, "change": round((med / med_last - 1) * 100, 2),
+                    "cars_now": len(prices), "cars_last": len(old), "median": round(med), "median_last": round(med_last),
+                    **({"model": mid, "gear": gear} if gear else {})})
     out.sort(key=lambda x: x["change"], reverse=True)
     return {"since": since, "how": how, "models": out}
 
 
-def _group(rows) -> dict:
-    g = defaultdict(lambda: defaultdict(list))
-    for _, mid, year, price in rows:
-        if mid and year is not None and price:
-            g[mid][year].append(price)
+def _by_model(rows, key_of=None) -> dict:
+    g = defaultdict(list)
+    for vk, mid, _, price in rows:
+        key = (key_of(vk, mid) if key_of else None) or mid
+        if key and price:
+            g[key].append(price)
     return g
 
 
-def market_movers(con, day: date, stats: dict, covers: dict, back: int = 7) -> dict:
+def gear_name(name: str, gear: str) -> str:
+    """The name of a model's gearbox submarket, as the site names its pages."""
+    return f"{name} 6-Speed" if gear == "manual" else f"{name} F1" if gear == "f1" else name
+
+
+def market_movers(con, day: date, stats: dict, covers: dict, back: int = 7, key_of=None) -> dict:
     """Biggest gainer and decliner by asking price over `back` days, and the most active model."""
-    wow = week_over_week(con, day, back)
+    wow = week_over_week(con, day, back, key_of)
     base = wow["since"]
     out = {"since": base, "how": wow["how"], "gainer": None, "decliner": None, "active": None, "all": []}
     for x in wow["models"]:
-        x["image"] = covers.get(x["id"])
-        x["listings"] = (stats.get(x["id"]) or {}).get("listings", x["cars_now"])
+        x["image"] = covers.get(x.get("model", x["id"]))
+        x["listings"] = x["cars_now"] if x.get("gear") else (stats.get(x["id"]) or {}).get("listings", x["cars_now"])
         x["thin"] = min(x["cars_now"], x["cars_last"]) < HEADLINE_MIN_CARS
     out["all"] = wow["models"]
     out["days"] = back
@@ -424,7 +421,7 @@ def sale_fields(r) -> dict:
             "online": s["online"]}
 
 
-def auctions(con, day: date, stats: dict) -> dict:
+def auctions(con, day: date, stats: dict, gear_of_lot=None, gear_asks: dict | None = None) -> dict:
     from . import clean
     special = clean.special_lots(con)
     now = datetime.combine(day, datetime.max.time(), tzinfo=timezone.utc)
@@ -443,9 +440,16 @@ def auctions(con, day: date, stats: dict) -> dict:
         if r["uid"] in special:
             lot["special"] = special[r["uid"]]
         s = stats.get(r["model_id"])
-        if s and r["price_usd"]:
+        g = gear_of_lot(r) if gear_of_lot else None
+        if g:
+            # a model sold with both gearboxes: set against the median ask of its own gearbox
+            med, n = (gear_asks or {}).get((r["model_id"], g), (None, 0))
+            s = {"median": med, "listings": n} if med else None
+        if s and r["price_usd"] and s.get("median"):
             lot["median_ask"] = s["median"]
             lot["vs_ask_pct"] = _pct(r["price_usd"], s["median"])
+            if g:
+                lot["median_ask_gear"] = g
             # a hammer price far outside the model's asking range is more often a data error
             # (wrong model match, typo on the source site) than a real result
             lot["outlier"] = s["listings"] >= 5 and not (OUTLIER_LOW <= r["price_usd"] / s["median"] <= OUTLIER_HIGH)
@@ -489,7 +493,7 @@ def _money(x):
     return f"${x:,.0f}"
 
 
-def insights(stats: dict, auc: dict, day: date, cert: dict) -> list[dict]:
+def insights(stats: dict, auc: dict, day: date, cert: dict, sold_median: dict | None = None) -> list[dict]:
     out = []
     # body style premium
     best = None
@@ -513,15 +517,17 @@ def insights(stats: dict, auc: dict, day: date, cert: dict) -> list[dict]:
         side = "under" if l["vs_ask_pct"] < 0 else "over"
         out.append({"label": "Auction", "headline": l["title"],
                     "body": f"Sold for {_money(l['price_usd'])} at {l['auction_house']}. That is {abs(l['vs_ask_pct']):.0f}% {side} "
-                            f"the median dealer ask for the model, {_money(l['median_ask'])}.", "url": l["url"], "model": l["model_id"]})
+                            f"the median dealer ask for the model" + {"manual": " with a manual gearbox", "f1": " with the F1 gearbox"}.get(l.get("median_ask_gear"), "")
+                            + f", {_money(l['median_ask'])}.", "url": l["url"], "model": l["model_id"]})
     # biggest sale of the past week
     week = [l for l in auc["results"] if l["status"] == "sold" and l.get("price_usd") and not l.get("outlier") and not l.get("special")
             and l["ends_at"][:10] > _d(day, 7)]
     if week:
         l = max(week, key=lambda l: l["price_usd"])
+        med = (sold_median or {}).get(l["model_id"])        # the model page's "Median sold, 12 months"
         out.append({"label": "Top result", "headline": l["title"],
                     "body": f"The week's highest Ferrari sale: {_money(l['price_usd'])} at {l['auction_house']}"
-                            + (f", against a median of {_money(l['auction_median'])} for the model at auction." if l.get("auction_median") else "."),
+                            + (f", against a median of {_money(med)} for the model at auction over 12 months." if med else "."),
                     "url": l["url"], "model": l["model_id"], "image": l.get("image"), "uid": l["uid"]})
     # sell through change
     cand = [(mid, v) for mid, v in auc["sell_through"].items()

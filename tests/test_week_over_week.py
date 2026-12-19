@@ -1,4 +1,4 @@
-"""Week over week median asks by model year."""
+"""Median asks against the median asks a week (or a month) before: the change is always the change between the two medians shown."""
 import json
 from datetime import date
 
@@ -37,22 +37,23 @@ def test_week_over_week_from_snapshots(tmp_path):
     w = week_over_week(con, DAY)
     assert w["how"] == "snapshot" and w["since"] == "2026-11-01"
     m = w["models"][0]
-    assert m["id"] == "f8-tributo" and m["change"] == -5.0 and m["cars_now"] == 6 and m["cars_last"] == 6
+    assert m["id"] == "f8-tributo" and m["cars_now"] == 6 and m["cars_last"] == 6
+    assert (m["median_last"], m["median"]) == (350000, 335000) and m["change"] == -4.29
 
 
-def test_week_over_week_mix_of_years_is_not_a_move(tmp_path):
+def test_week_over_week_agrees_with_its_medians(tmp_path):
     con = _con(tmp_path)
     for i in range(4):
         _ask(con, "2026-11-01", f"old{i}", "f8-tributo", 2020, 300000)
     _ask(con, "2026-11-01", "new0", "f8-tributo", 2023, 450000)
     _ask(con, "2026-11-01", "new1", "f8-tributo", 2023, 450000)
-    # same prices per year, but many more newer cars this week: the plain median would jump
+    # same prices per year, but many more newer cars this week: the median rises, and so does the change shown with it
     for i in range(2):
         _ask(con, "2026-11-08", f"old{i}", "f8-tributo", 2020, 300000)
     for i in range(6):
         _ask(con, "2026-11-08", f"n{i}", "f8-tributo", 2023, 450000)
     m = week_over_week(con, DAY)["models"][0]
-    assert m["change"] == 0.0 and m["median"] == 450000 and m["median_last"] == 300000
+    assert m["median"] == 450000 and m["median_last"] == 300000 and m["change"] == 50.0
 
 
 def test_week_over_week_rebuilt_from_price_histories(tmp_path):

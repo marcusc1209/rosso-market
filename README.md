@@ -368,24 +368,31 @@ shown only when it has at least 6 sales in three years and that held out median 
 November 2026 that is 35 models and about 1,430 of the 1,750 cars for sale. An ask over 2.5 times, or under 0.4
 times, the fair value is most likely another car or a placeholder price, so it shows none.
 
-## Market panel periods
+## How price changes are worked out
 
-Every model's market panel (and car page) runs over 30 days, 90 days, 1 year, 3 years or 5 years, and opens with
-how far the market moved over that period (`pulse.model_moves`): 30 days from asking prices, model year by model
-year, since the snapshot a month ago (our first snapshot while there is less than a month); the longer periods
-from auction sales set against the fair value fit with time taken out, the newest sales (90 days, 180 days for a
-year, a year beyond) against as many days that ended the period ago, with at least 3 sales on each side. Models
-sold with both gearboxes have the same for each gearbox, and their 6-Speed and F1 pages carry their own 7 day
-change and year on year sale change.
+Every percentage on the site is the change between two medians, and those two medians are shown with it, so the
+direction always agrees with the figures beside it:
+
+- asking prices: the median ask of every car for sale today against the median ask of every car for sale on the day
+  the period began (`analytics.ask_changes`)
+- sale prices: the median auction sale in the latest window against the median in an earlier window
+  (`pulse.move`). The sales are the ones the model's chart shows: sold with a published price, dated, with race
+  cars, specials and implausible results left out (`clean.left_out`). "12 months" is the last 365 days, the same
+  window as "Median sold, 12 months".
+
+Market panel periods (`pulse.model_moves`): 30 days from asking prices; 90 days (the last 90 days against the 90
+before) and 1 year (the last 12 months against the 12 before) from sales; 3 and 5 years set the last 12 months
+against the 12 months that ended 3 or 5 years ago; All sets the last 12 months against the first year on record.
+At least 3 sales on each side. The model page's "Sale prices, 1 year", the models table's year on year column and
+the 12 month movers are the same figure.
 
 ## Market movers and Value my car
 
-The overview's movers switch between 30 days, 90 days and 12 months (`pipeline/pulse.py`). 30 days compares
-asking prices model year by model year against the snapshot a month back (our first snapshot while there is
-less than a month). 90 days and 12 months compare auction sales in the period with the period before, each
-sale set against the fair value fit with the passing of time taken out, so a move is in what the same car
-sells for. The hero shows the same comparison over the whole market, and its chart is that adjusted price
-month by month over two years.
+The overview's movers switch between 30 days (asking prices), 90 days and 12 months (sale prices). A model sold
+with both gearboxes moves as its two markets, its 6-Speed and F1, so a period with more manual cars in it does not
+pass for a price rise. A line's "version not stated" bucket is never a mover. The hero's market figure is the
+typical model's move: the median of the models' changes, each counted once per sale. Its chart still uses the fair
+value fit month by month, and carries no figures.
 
 Value my car (`#value`) offers every model with sales or asks, not only those whose fair values pass the
 test: the others are marked limited data, with a range widened to their held out miss (capped at about half to

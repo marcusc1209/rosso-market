@@ -434,7 +434,8 @@ table.sheet.mv { min-width: 0; }
 .mkt-stats b { font: 500 18px/1.1 var(--f-mono); font-variant-numeric: tabular-nums; }
 .mkt-stats b > span { font: inherit; color: var(--ink); }
 .mkt-stats b > span.thin, .kpi b .thin { display: block; width: max-content; margin: 6px 0 0; font: 600 12px/1 var(--f-body); color: var(--muted); }
-.mkt-stats b > span.up { color: var(--up); } .mkt-stats b > span.down { color: var(--down); }
+.mkt-stats b > span.up { color: var(--up); }
+.mkt-stats .mv-sub { display: block; margin-top: 4px; font: 500 12px/1.2 var(--f-mono); color: var(--muted); } .mkt-stats b > span.down { color: var(--down); }
 .mkt-controls { display: flex; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; margin-bottom: 10px; }
 .seg { display: inline-flex; border: 1px solid var(--line); }
 .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
@@ -968,11 +969,11 @@ const FRESH = { cache: "no-cache" };
       : sold
       ? `<div class="big">${chg(m.change)}</div>${span}<div class="why">${m.sales} sales since ${dateLong(since)}, ${m.sales_last} in the period before.</div>
          <div class="split"><span>Median sold now <b>${short(m.median)}</b></span><span>Before <b>${short(m.median_last)}</b></span></div>`
-      : `<div class="big">${chg(m.change)}</div>${span}<div class="why">Median ask by model year, against ${dateLong(since)}. ${m.cars_now} cars now, ${m.cars_last} then.</div>
+      : `<div class="big">${chg(m.change)}</div>${span}<div class="why">${m.cars_now} cars for sale now, ${m.cars_last} on ${dateLong(since)}.</div>
          ${m.median_last ? `<div class="split"><span>Median now <b>${short(m.median)}</b></span><span>${dateLong(since)} <b>${short(m.median_last)}</b></span></div>` : ""}`;
-    return `<a class="mover" href="${modelLink(m.id)}">${photo(m.image, m.name, `<span class="chip" style="background:var(--surface)">${label}</span>`)}
+    return `<a class="mover" href="${m.total != null ? modelLink(m.id) : moverLink(m)}">${photo(m.image, m.name, `<span class="chip" style="background:var(--surface)">${label}</span>`)}
       <div class="mb"><h3>${esc(m.name)}</h3>${body}
-      <div class="meta"><span>${m.median && !sold ? "Median ask <b class=\"num\">" + money(m.median) + "</b>" : ""}</span><span>${plural(m.listings || 0, "listing")}</span></div></div></a>`;
+      <div class="meta"><span></span><span>${plural(m.listings || 0, "listing")}</span></div></div></a>`;
   }
 
   // One photo per car, loaded from the source's own CDN. No referrer is sent (some CDNs refuse
@@ -1310,6 +1311,8 @@ const FRESH = { cache: "no-cache" };
     </section>`;
   }
   const MV_PERIODS = [["30d", "30 days"], ["90d", "90 days"], ["12m", "12 months"]];
+  // a mover is a model, or one gearbox of a model sold with both ("360-modena|manual")
+  const moverLink = x => x.gear ? modelLink(x.model, x.gear) : modelLink(x.id);
   function topMoves(all, basis = "ask", win = "") {
     const up = all.filter(x => x.change > 0).sort((a, b) => b.change - a.change);
     const dn = all.filter(x => x.change < 0).sort((a, b) => a.change - b.change);
@@ -1319,7 +1322,7 @@ const FRESH = { cache: "no-cache" };
     const sold = basis === "sold";
     const few = x => sold ? `${x.sales} sales against ${x.sales_last} before` : `${x.cars_now} cars now against ${x.cars_last} then`;
     const table = (title, rows) => `<div><h3 class="mv-h">${title}</h3><div class="tbl-wrap"><table class="sheet mv"><caption class="sr">${title}, ${esc(win)}, by ${sold ? "auction sale price" : "asking price"}</caption><thead><tr><th class="p">Pos</th><th>Model</th><th class="r">${sold ? "Sales" : "Cars now"}</th><th class="r">${sold ? "Median sold" : "Median ask"}</th><th class="r">Change, ${esc(win)}</th></tr></thead><tbody>
-      ${rows.map((x, i) => `<tr class="click" data-href="${modelLink(x.id)}"><td class="p">P${i + 1}</td><td class="name"><a href="${modelLink(x.id)}">${esc(x.name)}</a>${x.thin ? thinTag(few(x)) : ""}</td><td class="r num">${sold ? x.sales : x.cars_now}</td><td class="r num">${money(x.median)}</td><td class="r">${chg(x.change)}</td></tr>`).join("")}</tbody></table></div></div>`;
+      ${rows.map((x, i) => `<tr class="click" data-href="${moverLink(x)}"><td class="p">P${i + 1}</td><td class="name"><a href="${moverLink(x)}">${esc(x.name)}</a>${x.thin ? thinTag(few(x)) : ""}</td><td class="r num">${sold ? x.sales : x.cars_now}</td><td class="r num">${money(x.median)}</td><td class="r">${chg(x.change)}</td></tr>`).join("")}</tbody></table></div></div>`;
     return `<div class="top-moves${lists.length === 1 ? " one" : ""}">${lists.map(([t, r]) => table(t, r)).join("")}</div>`;
   }
 
@@ -1366,7 +1369,7 @@ const FRESH = { cache: "no-cache" };
     if (curRoute() !== "model-" + arg) return;
     modelBody(m, detail);
     const y = (detail.moves || {})["1y"], k = document.getElementById("kpi-1y");
-    if (k && y) k.innerHTML = chg(y.change) + (Math.min(y.sales || 0, y.sales_then || 0) < 8 ? thinTag(`${y.sales} sales against ${y.sales_then} a year earlier`) : "");
+    if (k && y) k.innerHTML = chg(y.change);
   }
 
   async function loadModel(id) {
@@ -1385,6 +1388,7 @@ const FRESH = { cache: "no-cache" };
     const points = (detail.points || []).filter(p => p[2] !== "a" && (p[10] || "f") === g);
     const cars = new Set([...points.map(p => p[3]), ...(detail.listings || []).filter(is).map(l => l.car)].filter(Boolean));
     return Object.assign({}, detail, { listings: (detail.listings || []).filter(is), results: (detail.results || []).filter(is),
+      closed: (detail.closed || []).filter(c => (c[2] || "f") === g),
       upcoming: (detail.upcoming || []).filter(is), points, history: [], weekly: {}, gearbox_split: false, fixedGear: gear,
       auction_points: points.filter(p => p[2] === "s" || p[2] === "u").map(p => [p[0], p[1], p[2] === "s" ? 1 : 0]),
       mileage: gearMileage(detail.mileage, gear), moves: (detail.moves_gear || {})[gear] || {} });
@@ -1402,7 +1406,7 @@ const FRESH = { cache: "no-cache" };
     const d = gearDetail(full, gear);
     const yearAgo = new Date(D.as_of + "T12:00:00Z"); yearAgo.setUTCFullYear(yearAgo.getUTCFullYear() - 1);
     const cut = yearAgo.toISOString().slice(0, 10);
-    const s12 = d.points.filter(p => p[2] === "s" && p[0] >= cut), u12 = d.points.filter(p => p[2] === "u" && p[0] >= cut);
+    const s12 = d.points.filter(p => p[2] === "s" && p[0] > cut), c12 = (d.closed || []).filter(c => c[0] > cut);
     const asks = d.listings.map(l => l.price_usd).filter(Boolean), days = d.listings.map(daysListed).filter(x => x != null);
     const lastS = d.points.filter(p => p[2] === "s").pop();
     const y1 = (d.moves || {})["1y"];           // the market panel's own one year move, so the page shows one figure
@@ -1410,8 +1414,8 @@ const FRESH = { cache: "no-cache" };
     setTitle(`Ferrari ${name}${gear === "f1" ? " F1" : ""} prices and market`);
     const kpis = [[asks.length ? money(medianOf(asks)) : "n/a", "Median ask"], [c7 != null ? chg(c7) : "n/a", "Asks, " + weekLabel().toLowerCase()], [d.listings.length, "For sale now"], [days.length ? Math.round(medianOf(days)) : "n/a", "Median days listed"],
       [s12.length ? money(medianOf(s12.map(p => p[1]))) : "n/a", "Median sold, 12 months"], [s12.length, "Sold at auction, 12 months"],
-      [y1 ? chg(y1.change) + (Math.min(y1.sales || 0, y1.sales_then || 0) < 8 ? thinTag(`${y1.sales} sales against ${y1.sales_then} a year earlier`) : "") : "n/a", "Sale prices, 1 year"],
-      [s12.length + u12.length ? Math.round(s12.length / (s12.length + u12.length) * 100) + "%" : "n/a", "Sell through, 12 months"]];
+      [y1 ? chg(y1.change) : "n/a", "Sale prices, 1 year"],
+      [c12.length ? Math.round(c12.filter(c => c[1]).length / c12.length * 100) + "%" : "n/a", "Sell through, 12 months"]];
     if (lastS) kpis.push([money(lastS[1]), "Last sale, " + dateLong(lastS[0])]);
     const other = gear === "manual" ? [modelLink(id, "f1"), `${m.name} F1`] : [modelLink(id, "manual"), `${m.name} 6-Speed`];
     app.innerHTML = pageHead(`${famCrumb(m)} / <a href="${modelLink(id)}">${esc(m.name)}</a>`, esc(name),
@@ -1640,6 +1644,7 @@ const FRESH = { cache: "no-cache" };
       if (st.gear === "all") return detail;
       const g = st.gear === "manual" ? "m" : "f";
       return Object.assign({}, detail, { points: pts.filter(p => p[2] !== "a" && (p[10] || "f") === g),
+        closed: (detail.closed || []).filter(c => (c[2] || "f") === g),
         listings: (detail.listings || []).filter(l => (l.gearbox || "f1") === st.gear), history: [], mileage: gearMileage(detail.mileage, st.gear),
         moves: (detail.moves_gear || {})[st.gear] || {} });
     };
@@ -1654,17 +1659,19 @@ const FRESH = { cache: "no-cache" };
       if (unsplit && (st.tab === "listings" || st.tab === "colours")) st.tab = "sales";
       el.querySelectorAll("[data-t]").forEach(b => b.setAttribute("aria-selected", b.dataset.t === st.tab));
       const cut = cutFor(st.range, last);
-      const sold = pts.filter(p => p[2] === "s" && p[0] >= cut);
+      const sold = pts.filter(p => p[2] === "s" && p[0] > cut);
       const prices = sold.map(p => p[1]).sort((a, b) => a - b);
       const sum = prices.reduce((a, b) => a + b, 0);
       const recent = sold[sold.length - 1];
       const ask = (D2.history || []).filter(p => p[1]);
-      // how far the market moved over the chosen period (pipeline/pulse.py): asks for 30 days, adjusted sales beyond
+      // how far the market moved over the chosen period (pipeline/pulse.py): asks for 30 days, sales beyond. The
+      // two medians it compares are shown under it.
       const mv = (D2.moves || {})[st.range], rl = (RANGES.find(r => r[0] === st.range) || [])[1] || "";
       const mvLabel = st.range === "all" ? (mv ? `Market since ${mv.since.slice(0, 4)}` : "Market, all time")
         : !mv ? `Market, ${rl.toLowerCase()}` : mv.basis === "ask" ? (mv.since > cut ? `Asks since ${dateShort(mv.since)}` : `Asks, ${rl.toLowerCase()}`) : `Market, ${rl.toLowerCase()}`;
       const mvThin = mv && mv.basis === "sold" && Math.min(mv.sales ?? 99, mv.sales_then ?? 99) < 8;
-      el.querySelector(".mp-stats").innerHTML = [[mvLabel, mv ? chg(mv.change) + (mvThin ? " " + thinTag(`${mv.sales} recent sales against ${mv.sales_then} earlier ones`) : "") : "n/a"],
+      const mvSub = mv && mv.median && mv.median_last ? `<small class="mv-sub num">${short(mv.median_last)} → ${short(mv.median)}</small>` : "";
+      el.querySelector(".mp-stats").innerHTML = [[mvLabel, mv ? chg(mv.change) + mvSub : "n/a"],
         ["Median sale", prices.length ? money(medianOf(prices)) : "n/a"], 
         ["Dollar volume", prices.length ? money(sum) : "n/a"], ["Lowest sale", prices.length ? money(prices[0]) : "n/a"],
         ["Top sale", prices.length ? money(prices[prices.length - 1]) : "n/a"], 
@@ -1679,7 +1686,7 @@ const FRESH = { cache: "no-cache" };
         me: car && car.price && car.miles != null && (car.status === "for_sale" || car.status === "sold") ? { miles: car.miles, price: car.price } : null, verb: car && car.sold ? "sold for" : "is priced" });
       else if (t === "years") yearsChart(body, pts, cut, m, car && car.status === "for_sale" ? "f" : "s", car);
       else if (t === "variants") variantsView(body, detail.variants || [], cut, m, car, detail.fixedGear || (st.gear !== "all" ? st.gear : null));
-      else if (t === "volume") volumeChart(body, pts, cut, last, car);
+      else if (t === "volume") volumeChart(body, pts, cut, last, car, D2.closed);
       else if (t === "locations") locationsView(body, D2, pts, cut, m, car);
       else if (t === "listings") listingsView(body, detail.weekly || {}, m, car);
       else colorChart(body, detail.colors, m.name, car);
@@ -1846,12 +1853,14 @@ const FRESH = { cache: "no-cache" };
   }
 
   // Volume: auction sales and cars that did not meet their reserve (RNM), month by month.
-  function volumeChart(el, pts, cut, last, car = null) {
-    const lots = pts.filter(p => (p[2] === "s" || p[2] === "u") && p[0] >= cut);
+  // counts come from every closed lot (a sale with a hidden price, a lot with no high bid), sale totals from the chart's points
+  function volumeChart(el, pts, cut, last, car = null, closed = null) {
+    const lots = closed ? closed.filter(c => c[0] > cut).map(c => [c[0], 0, c[1] ? "s" : "u"]) : pts.filter(p => (p[2] === "s" || p[2] === "u") && p[0] > cut);
+    const sums = {}; pts.forEach(p => { if (p[2] === "s" && p[0] > cut) sums[p[0].slice(0, 7)] = (sums[p[0].slice(0, 7)] || 0) + p[1]; });
     if (!lots.length) { el.innerHTML = '<div class="empty">No auction results in this range.</div>'; return; }
     const first = cut || lots[0][0];
     const months = []; for (let d = new Date(first.slice(0, 7) + "-01T00:00:00Z"); d.toISOString().slice(0, 7) <= last.slice(0, 7); d.setUTCMonth(d.getUTCMonth() + 1)) months.push(d.toISOString().slice(0, 7));
-    const per = months.map(mo => { const a = lots.filter(p => p[0].startsWith(mo)); const s = a.filter(p => p[2] === "s"); return [mo, s.length, a.length - s.length, s.reduce((t, p) => t + p[1], 0)]; });
+    const per = months.map(mo => { const a = lots.filter(p => p[0].startsWith(mo)); const s = a.filter(p => p[2] === "s"); return [mo, s.length, a.length - s.length, sums[mo] || 0]; });
     const tot = per.reduce((t, r) => t + r[1], 0), unsold = per.reduce((t, r) => t + r[2], 0);
     el.innerHTML = `<div class="legend" style="margin-bottom:10px"><span><i class="bar-s"></i>Sold (${tot})</span><span><i class="bar-u"></i>RNM (${unsold})</span>${tot + unsold ? `<span class="flat">Sell through ${Math.round(tot / (tot + unsold) * 100)}%</span>` : ""}</div><div class="chart-box"><div class="cv"></div></div>`;
     const cv = el.querySelector(".cv"), T = 14, B = 34;
@@ -2643,7 +2652,7 @@ const FRESH = { cache: "no-cache" };
         <h3>Median ask</h3>
         <p>The middle asking price of every tracked car of a model on a given day. Cars listed as price on request are left out. A listing counts as gone after two successful daily checks in a row without it.</p>
         <h3>Market movers</h3>
-        <p>Each model's asking prices this week against the same model a week earlier, compared model year by model year so a change in the mix of years does not look like a move. A batch of cheaper cars arriving or a round of price cuts both pull a model down, and the reverse pushes it up. A model needs at least five cars for sale in both weeks. The most active model is the one with the most cars added, sold or taken off the market over the week.</p>
+        <p>Each model's median asking price today against its median asking price at the start of the period, every car for sale counted on both days, and the two medians are shown with the change. A batch of cheaper cars arriving or a round of price cuts both pull a model down, and the reverse pushes it up. Over 90 days and 12 months the movers use auction sale prices instead: the median sale in the latest period against the median in the period before. A model needs at least five cars for sale on both days, or a few sales in both periods. The most active model is the one with the most cars listed, removed or sold.</p>
         <h3>Mileage curve</h3>
         <p>Each car page plots its model's prices against mileage: every car for sale now and every auction sale in the last 18 months that gave a mileage. Older sales are left out because the market has moved since. The curve is fitted to the logarithm of price, in whichever of two shapes fits the cars better: a steady percentage per mile, or a steeper drop over the first miles that then flattens. Cars far off the curve, such as race cars or wrecks, are set aside before the final fit. The shaded band is the typical spread around the curve. Model year and specification also move prices, so the curve is a guide rather than a valuation.</p>
         <h3>Colour premiums</h3>

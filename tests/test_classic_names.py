@@ -64,7 +64,7 @@ def test_classic_versions_follow_classic_com():
         "1960 Ferrari 250 GT Berlinetta": "250-swb", "1957 Ferrari 250 GT Berlinetta": "250-tdf",
         "1958 Ferrari 250 GT California Spider": "250-california-lwb", "1962 Ferrari 250 GT California Spider": "250-california-swb",
         "1957 Ferrari 250 GT Tour de France": "250-tdf", "2016 Ferrari F12tdf": "f12tdf",
-        "1962 Ferrari 400 Superamerica": "400-superamerica", "2005 Ferrari Superamerica": "575m",
+        "1962 Ferrari 400 Superamerica": "400-superamerica", "2005 Ferrari Superamerica": "575-superamerica", "2004 Ferrari 575M Maranello": "575m",
         "1966 Ferrari 365 California": "365-california", "2010 Ferrari California": "california",
         "1999 Ferrari F355 F1 Spider": "f355-spider", "1996 Ferrari F355 GTS": "f355-gts",
         "2000 Ferrari 456 GTA": "456m-gta", "1996 Ferrari 456 GTA": "456-gta",
