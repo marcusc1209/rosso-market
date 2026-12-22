@@ -28,6 +28,7 @@ from typing import Iterator
 from urllib.parse import urlparse, parse_qs
 
 from .base import Source
+from .. import db
 from ..fetch import Blocked
 from ..records import RawRecord, AUCTION
 from ..images import find_image
@@ -99,22 +100,42 @@ def map_hit(h: dict, source: str, now: float) -> RawRecord | None:
 class Mecum(Source):
     kind = AUCTION
 
-    def _keys(self) -> tuple[str, str]:
+    def _keys(self, fresh: bool = False) -> tuple[str, str]:
+        """Mecum's public search key: from the environment, else the one that worked last run (kept in the
+        database: it lasts for weeks), else read from mecum.com in a browser."""
         app, key = os.environ.get("MECUM_ALGOLIA_APP"), os.environ.get("MECUM_ALGOLIA_KEY")
         if app and key:
             return app, key
-        urls = self.ctx.browser.capture_requests("https://www.mecum.com/lots/", "algolia.net")
-        for u in urls:
-            q = parse_qs(urlparse(u).query)
-            app, key = (q.get("x-algolia-application-id") or [None])[0], (q.get("x-algolia-api-key") or [None])[0]
-            if app and key:
-                return app, key
+        con = self.ctx.con
+        if con is not None and not fresh:
+            saved = db.kv_get(con, "mecum:algolia")
+            if saved and "|" in saved:
+                return tuple(saved.split("|", 1))
+        # the page asks Algolia for lots a few seconds after it loads, sometimes later: try twice, waiting longer
+        for wait in (8000, 20000):
+            for u in self.ctx.browser.capture_requests("https://www.mecum.com/lots/", "algolia.net", wait_ms=wait):
+                q = parse_qs(urlparse(u).query)
+                app, key = (q.get("x-algolia-application-id") or [None])[0], (q.get("x-algolia-api-key") or [None])[0]
+                if app and key:
+                    if con is not None:
+                        db.kv_set(con, "mecum:algolia", f"{app}|{key}")
+                    return app, key
+            self.log.info("no Algolia request seen in %d s, trying again", wait // 1000)
         raise Blocked("could not read Mecum's Algolia key from the page")
+
+    def _post(self, app: str, key: str, body: dict) -> dict:
+        url = f"https://{app}-dsn.algolia.net/1/indexes/wp_posts_lot/query"
+        return self.ctx.fetcher.request("POST", url, json=body,
+                                        headers={"X-Algolia-Application-Id": app, "X-Algolia-API-Key": key}).json()
 
     def fetch(self) -> Iterator[RawRecord]:
         app, key = self._keys()
-        url = f"https://{app}-dsn.algolia.net/1/indexes/wp_posts_lot/query"
-        headers = {"X-Algolia-Application-Id": app, "X-Algolia-API-Key": key}
+        try:
+            self._post(app, key, {"query": "", "hitsPerPage": 0})
+        except Exception as e:                  # a saved key Mecum has since replaced: read a fresh one
+            self.log.info("saved Algolia key refused (%s), reading a new one", e)
+            app, key = self._keys(fresh=True)
+        post = lambda body: self._post(app, key, body)
         now = time.time()
         since = now - 86400 * int(self.cfg.get("lookback_days", 400))
         seen: set = set()
@@ -123,7 +144,7 @@ class Mecum(Source):
             page, pages = 0, 1
             while page < pages:
                 body = {"query": "", "hitsPerPage": 200, "page": page, **filters}
-                data = self.ctx.fetcher.request("POST", url, json=body, headers=headers).json()
+                data = post(body)
                 pages = int(data.get("nbPages") or 0)
                 for h in data.get("hits") or []:
                     oid = h.get("objectID") or h.get("post_id")
@@ -139,9 +160,8 @@ class Mecum(Source):
         # finished auctions: Mecum records their end date on every lot
         yield from run({"facetFilters": ferrari, "numericFilters": [f"auction_end_date_meta>={int(since)}"]})
         # auctions still to come: their lots carry no end date yet, so ask for them auction by auction
-        data = self.ctx.fetcher.request("POST", url, headers=headers, json={
-            "query": "", "hitsPerPage": 0, "facetFilters": ferrari, "facets": ["taxonomies.auction_tax.name"],
-            "maxValuesPerFacet": 1000}).json()
+        data = post({"query": "", "hitsPerPage": 0, "facetFilters": ferrari, "facets": ["taxonomies.auction_tax.name"],
+                     "maxValuesPerFacet": 1000})
         names = (data.get("facets") or {}).get("taxonomies.auction_tax.name") or {}
         ahead = [n for n in names if len(n.split("|")) == 3 and (_num(n.split("|")[2]) or 0) > now - 86400]
         self.log.info("upcoming Mecum auctions with Ferraris: %s", ", ".join(f"{n.split('|')[0]} ({names[n]})" for n in ahead) or "none")
