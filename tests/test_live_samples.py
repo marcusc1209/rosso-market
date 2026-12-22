@@ -553,3 +553,16 @@ def test_somo_sale_with_a_hidden_price_is_kept_without_one():
     b = dict(a, vehicleData=dict(a["vehicleData"], model="SF90 Spider — 150 Miles"))
     r2 = map_somo(b, "somo", "sold")
     assert r2.title == "1989 Ferrari SF90 Spider" and r2.mileage == 150
+
+
+def test_mecum_upcoming_lot_without_an_end_date():
+    """Mecum leaves auction_end_date_meta empty until an auction is over: the lot's run date dates it."""
+    h = {"objectID": "834737-0", "post_title": "2022 Ferrari 812 GTS", "sold": 0, "highest_bid_or_price": 0, "bid_goes_on": 0,
+         "canceled": 0, "auction_end_date_meta": "", "permalink": "/lots/1188373/2022-ferrari-812-gts/",
+         "images": [], "images_meta": [{"url": "https://res.cloudinary.com/mecum/image/upload/v1/auctions/FL27/a.jpg"}],
+         "taxonomies": {"auction_tax": [{"name": "Kissimmee 2027|1799107200|1800144000", "end_timestamp": 1800144000}],
+                        "run_date": [{"name": "2027-01-17", "timestamp": 1800144000}], "lot_year": [{"name": 2022}]}}
+    r = map_hit(h, "mecum", 1797900000)
+    assert r.status == "upcoming" and r.ends_at.startswith("2027-01-17") and r.location == "Kissimmee 2027"
+    assert r.image_url.endswith("a.jpg") and r.url == "https://www.mecum.com/lots/1188373/2022-ferrari-812-gts/"
+    assert map_hit(dict(h, canceled=1), "mecum", 1797900000) is None

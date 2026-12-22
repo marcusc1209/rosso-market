@@ -13,6 +13,11 @@ uses them), but they are issued at runtime, so the adapter opens mecum.com once 
 headless Chromium, reads them from the page's own Algolia request, then queries
 Algolia directly. Set MECUM_ALGOLIA_APP and MECUM_ALGOLIA_KEY to skip the browser.
 Prices are hammer plus buyer's premium.
+
+Since December 2026 Mecum leaves auction_end_date_meta empty on lots of auctions that have not happened yet,
+so the date filter that finds results drops them. Upcoming lots are fetched by auction instead: every auction
+whose end (in the auction's own facet name, "Kissimmee 2027|<start>|<end>") is still ahead, and each lot's
+date is its run_date (the day it crosses the block), else the auction's end.
 """
 from __future__ import annotations
 
@@ -28,13 +33,33 @@ from ..records import RawRecord, AUCTION
 from ..images import find_image
 
 
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) or (isinstance(v, str) and v.isdigit()) else None
+
+
+def lot_end(h: dict) -> float | None:
+    """When the lot is sold: the auction end Mecum records once it is over, else the day the lot runs, else the
+    auction's last day."""
+    tax = h.get("taxonomies") or {}
+    end = _num(h.get("auction_end_date_meta"))
+    if end:
+        return end
+    run = (tax.get("run_date") or [{}])[0] or {}
+    if _num(run.get("timestamp")):
+        return _num(run.get("timestamp"))
+    term = (tax.get("auction_tax") or [{}])[0] or {}
+    if _num(term.get("end_timestamp")):
+        return _num(term.get("end_timestamp"))
+    parts = (term.get("name") or "").split("|")
+    return _num(parts[2]) if len(parts) == 3 else None
+
+
 def map_hit(h: dict, source: str, now: float) -> RawRecord | None:
     title = (h.get("post_title") or "").strip()
-    if not title:
+    if not title or str(h.get("canceled") or "0") not in ("0", "", "False", "false"):
         return None
     tax = h.get("taxonomies") or {}
-    end = h.get("auction_end_date_meta")
-    end = float(end) if isinstance(end, (int, float)) or (isinstance(end, str) and end.isdigit()) else None
+    end = lot_end(h)
     price = h.get("highest_bid_or_price") or None
     bgo_number = None
     if h.get("sold"):
@@ -92,15 +117,33 @@ class Mecum(Source):
         headers = {"X-Algolia-Application-Id": app, "X-Algolia-API-Key": key}
         now = time.time()
         since = now - 86400 * int(self.cfg.get("lookback_days", 400))
-        page, pages = 0, 1
-        while page < pages:
-            body = {"query": "", "hitsPerPage": 200, "page": page,
-                    "facetFilters": [["taxonomies.make.name:Ferrari"]],
-                    "numericFilters": [f"auction_end_date_meta>={int(since)}"]}
-            data = self.ctx.fetcher.request("POST", url, json=body, headers=headers).json()
-            pages = int(data.get("nbPages") or 0)
-            for h in data.get("hits") or []:
-                rec = map_hit(h, self.name, now)
-                if rec:
-                    yield rec
-            page += 1
+        seen: set = set()
+
+        def run(filters: dict):
+            page, pages = 0, 1
+            while page < pages:
+                body = {"query": "", "hitsPerPage": 200, "page": page, **filters}
+                data = self.ctx.fetcher.request("POST", url, json=body, headers=headers).json()
+                pages = int(data.get("nbPages") or 0)
+                for h in data.get("hits") or []:
+                    oid = h.get("objectID") or h.get("post_id")
+                    if oid in seen:
+                        continue
+                    seen.add(oid)
+                    rec = map_hit(h, self.name, now)
+                    if rec:
+                        yield rec
+                page += 1
+
+        ferrari = [["taxonomies.make.name:Ferrari"]]
+        # finished auctions: Mecum records their end date on every lot
+        yield from run({"facetFilters": ferrari, "numericFilters": [f"auction_end_date_meta>={int(since)}"]})
+        # auctions still to come: their lots carry no end date yet, so ask for them auction by auction
+        data = self.ctx.fetcher.request("POST", url, headers=headers, json={
+            "query": "", "hitsPerPage": 0, "facetFilters": ferrari, "facets": ["taxonomies.auction_tax.name"],
+            "maxValuesPerFacet": 1000}).json()
+        names = (data.get("facets") or {}).get("taxonomies.auction_tax.name") or {}
+        ahead = [n for n in names if len(n.split("|")) == 3 and (_num(n.split("|")[2]) or 0) > now - 86400]
+        self.log.info("upcoming Mecum auctions with Ferraris: %s", ", ".join(f"{n.split('|')[0]} ({names[n]})" for n in ahead) or "none")
+        for n in ahead:
+            yield from run({"facetFilters": ferrari + [[f"taxonomies.auction_tax.name:{n}"]]})
