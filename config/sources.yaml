@@ -174,7 +174,11 @@ sources:
   mecum:                           # verified. Algolia index wp_posts_lot (needs Chromium once per run to read the public key)
     adapter: mecum
     enabled: true
+    runner: home                   # since Dec 22 mecum.com stopped loading its lot search for GitHub's servers
     lookback_days: 400
+    # the public search key every visitor's browser uses, read from mecum.com on Dec 21 2026: tried when no key
+    # has been saved yet, and replaced by a fresh read from the page if Mecum refuses it
+    algolia: {app: U6CFCQ7V52, key: 0291c46cde807bcb428a021a96138fcb}
 
   broadarrow:                      # verified. Sitemap plus one page per lot (robots.txt bars the results search, asks 10 s between requests)
     adapter: broadarrow

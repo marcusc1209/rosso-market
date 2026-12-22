@@ -111,6 +111,9 @@ class Mecum(Source):
             saved = db.kv_get(con, "mecum:algolia")
             if saved and "|" in saved:
                 return tuple(saved.split("|", 1))
+        seed = self.cfg.get("algolia") or {}
+        if not fresh and seed.get("app") and seed.get("key"):
+            return seed["app"], seed["key"]
         # the page asks Algolia for lots a few seconds after it loads, sometimes later: try twice, waiting longer
         for wait in (8000, 20000):
             for u in self.ctx.browser.capture_requests("https://www.mecum.com/lots/", "algolia.net", wait_ms=wait):
